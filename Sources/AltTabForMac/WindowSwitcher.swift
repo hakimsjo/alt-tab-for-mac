@@ -37,10 +37,10 @@ private struct SwitchableWindow {
 
 private struct SwitcherItem {
     let window: SwitchableWindow
-    var tab: BrowserTab? = nil
+    let tab: BrowserTab?
+    let previewIndex: Int?
 
     var title: String { tab?.title ?? window.title }
-    var previewTarget: PreviewTarget? { tab == nil ? window.previewTarget : nil }
 }
 
 final class WindowSwitcher {
@@ -51,7 +51,7 @@ final class WindowSwitcher {
     private var panel: NSPanel?
     private var displayBounds: NSRect = .zero
     private var thumbnails: [Int: NSImage] = [:]
-    private var previewViews: [Int: NSImageView] = [:]
+    private var previewViews: [Int: [NSImageView]] = [:]
     private var previewPage: Range<Int>?
     private var previewTask: Task<Void, Never>?
     private var previewSession = UUID()
@@ -146,7 +146,9 @@ final class WindowSwitcher {
         let step = backward ? -1 : 1
         if items.isEmpty {
             let snapshot = snapshot()
-            items = snapshot.windows.map { SwitcherItem(window: $0) }
+            items = snapshot.windows.enumerated().map { index, window in
+                SwitcherItem(window: window, tab: nil, previewIndex: window.previewTarget == nil ? nil : index)
+            }
             guard !items.isEmpty else { return }
             selected = snapshot.current.map { ($0 + step + items.count) % items.count }
                 ?? (backward ? items.count - 1 : 0)
@@ -188,22 +190,29 @@ final class WindowSwitcher {
 
     private func loadTabs(for windows: [SwitchableWindow]) {
         let mode = BrowserTabMode.current
-        let browserWindows = windows.filter { mode.includes(bundleIdentifier: $0.app.bundleIdentifier) }
+        let browserWindows = windows.enumerated().filter { _, window in
+            mode.includes(bundleIdentifier: window.app.bundleIdentifier)
+        }
         guard !browserWindows.isEmpty else { return }
         let session = previewSession
         tabTask = Task.detached(priority: .userInitiated) { [weak self] in
-            for window in browserWindows {
+            for (index, window) in browserWindows {
                 guard !Task.isCancelled else { return }
                 let tabs = BrowserTab.inWindow(window.element, isCancelled: { Task.isCancelled })
                 guard !tabs.isEmpty else { continue }
-                await self?.appendTabs(tabs, in: window, session: session)
+                let selectedTabs = window.previewTarget == nil ? [] : tabs.indices.filter { tabs[$0].isSelected }
+                let activeTab = selectedTabs.count == 1 ? selectedTabs.first : nil
+                await self?.appendTabs(tabs, in: index, activeTab: activeTab, session: session)
             }
         }
     }
 
-    @MainActor private func appendTabs(_ tabs: [BrowserTab], in window: SwitchableWindow, session: UUID) {
+    @MainActor private func appendTabs(_ tabs: [BrowserTab], in windowIndex: Int, activeTab: Int?, session: UUID) {
         guard !Task.isCancelled, previewSession == session else { return }
-        items.append(contentsOf: tabs.map { SwitcherItem(window: window, tab: $0) })
+        let window = items[windowIndex].window
+        items.append(contentsOf: tabs.enumerated().map { index, tab in
+            SwitcherItem(window: window, tab: tab, previewIndex: index == activeTab ? windowIndex : nil)
+        })
         render()
     }
 
@@ -211,12 +220,17 @@ final class WindowSwitcher {
         guard previewPage != page else { return }
         previewPage = page
         previewTask?.cancel()
-        let indices = ([selected] + page.filter { $0 != selected }).filter { thumbnails[$0] == nil }
+        var pending = Set<Int>()
+        let indices = ([selected] + page.filter { $0 != selected }).compactMap { index -> Int? in
+            guard let source = items[index].previewIndex, thumbnails[source] == nil,
+                  pending.insert(source).inserted else { return nil }
+            return source
+        }
         guard !indices.isEmpty else { return }
-        let targets = Dictionary(uniqueKeysWithValues: items.enumerated().compactMap { index, item in
-            item.previewTarget.map { (index, $0) }
+        let targets = Dictionary(uniqueKeysWithValues: items.enumerated().compactMap { index, item -> (Int, PreviewTarget)? in
+            guard item.tab == nil, let target = item.window.previewTarget else { return nil }
+            return (index, target)
         })
-        guard indices.contains(where: { targets[$0] != nil }) else { return }
         let session = previewSession
         previewTask = Task { @MainActor [weak self] in
             await WindowPreviews.load(targets: targets, indices: indices) { index, image in
@@ -224,7 +238,7 @@ final class WindowSwitcher {
                       self.previewPage == page else { return }
                 let thumbnail = NSImage(cgImage: image, size: .zero)
                 self.thumbnails[index] = thumbnail
-                self.previewViews[index]?.image = thumbnail
+                self.previewViews[index]?.forEach { $0.image = thumbnail }
             }
         }
     }
@@ -305,14 +319,16 @@ final class WindowSwitcher {
                 browser.lineBreakMode = .byTruncatingTail
                 browser.frame = NSRect(x: 35, y: cardHeight - 45, width: max(0, cardWidth - 44), height: 15)
                 card.addSubview(browser)
-            } else {
-                let preview = NSImageView(frame: NSRect(x: 8, y: 8, width: max(0, cardWidth - 16),
-                                                       height: max(0, cardHeight - 44)))
-                preview.imageScaling = .scaleProportionallyDown
-                preview.image = thumbnails[index] ?? app.icon
-                previewViews[index] = preview
-                card.addSubview(preview)
             }
+            let previewInset: CGFloat = item.tab == nil ? 44 : 62
+            let preview = NSImageView(frame: NSRect(x: 8, y: 8, width: max(0, cardWidth - 16),
+                                                   height: max(0, cardHeight - previewInset)))
+            preview.imageScaling = .scaleProportionallyDown
+            preview.image = item.previewIndex.flatMap { thumbnails[$0] } ?? app.icon
+            if let source = item.previewIndex {
+                previewViews[source, default: []].append(preview)
+            }
+            card.addSubview(preview)
             background.addSubview(card)
         }
 

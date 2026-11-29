@@ -29,6 +29,7 @@ enum BrowserTabMode: Int, CaseIterable {
 struct BrowserTab {
     let element: AXUIElement
     let title: String
+    var isSelected: Bool { attribute(kAXSelectedAttribute, of: element) == true }
     private let canPress: Bool
     private let selectionAttribute: String?
 
@@ -51,7 +52,7 @@ struct BrowserTab {
     }
 
     func select() {
-        if attribute(kAXSelectedAttribute, of: element) == true { return }
+        if isSelected { return }
         if canPress, AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { return }
         if let name = selectionAttribute {
             AXUIElementSetAttributeValue(element, name as CFString, kCFBooleanTrue)
