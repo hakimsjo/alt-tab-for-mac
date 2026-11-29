@@ -9,6 +9,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private let loginHelperID = "com.hakimsjo.AltTabForMac.LoginHelper"
     private var statusItem: NSStatusItem?
     private var permissionItem: NSMenuItem?
+    private var screenRecordingItem: NSMenuItem?
     private var permissionTimer: Timer?
     private var preferences: NSWindow?
     private let modifierPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -44,6 +45,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         _ = add("Preferences…", action: #selector(showPreferences), key: ",")
         permissionItem = add("Allow Accessibility Access…", action: #selector(openAccessibilitySettings))
+        screenRecordingItem = add("Enable Window Previews…", action: #selector(openScreenRecordingSettings))
         menu.addItem(.separator())
         _ = add("Quit Alt Tab for Mac", action: #selector(quit), key: "q")
         item.menu = menu
@@ -59,6 +61,17 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         permissionItem?.isHidden = trusted && monitor.tap != nil
         permissionItem?.title = trusted ? "Keyboard Access Help…" : "Allow Accessibility Access…"
+        screenRecordingItem?.isHidden = CGPreflightScreenCaptureAccess()
+    }
+
+    @objc private func openScreenRecordingSettings() {
+        guard !CGPreflightScreenCaptureAccess(), !CGRequestScreenCaptureAccess() else {
+            refreshPermission()
+            return
+        }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     @objc private func openAccessibilitySettings() {
