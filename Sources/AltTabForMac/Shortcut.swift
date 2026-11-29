@@ -60,14 +60,14 @@ final class KeyboardMonitor {
 
         tap = newTap
         source = newSource
-        CFRunLoopAddSource(CFRunLoopGetMain(), newSource, kCFRunLoopCommonModes)
+        CFRunLoopAddSource(CFRunLoopGetMain(), newSource, .commonModes)
         CGEvent.tapEnable(tap: newTap, enable: true)
     }
 
     func stop() {
         cancel()
         swallowedKeys.removeAll()
-        if let source = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes) }
+        if let source = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         if let tap = tap { CFMachPortInvalidate(tap) }
         source = nil
         tap = nil
