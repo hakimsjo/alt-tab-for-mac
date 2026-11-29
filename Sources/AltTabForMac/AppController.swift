@@ -14,6 +14,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var preferences: NSWindow?
     private let modifierPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let keyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let browserTabsPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let loginCheckbox = NSButton(checkboxWithTitle: "Launch at login", target: nil, action: nil)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -90,7 +91,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func showPreferences() {
         if preferences == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 440, height: 162),
+                contentRect: NSRect(x: 0, y: 0, width: 490, height: 200),
                 styleMask: [.titled, .closable], backing: .buffered, defer: false
             )
             window.title = "Alt Tab for Mac Preferences"
@@ -114,7 +115,14 @@ final class AppController: NSObject, NSApplicationDelegate {
             loginCheckbox.target = self
             loginCheckbox.action = #selector(changeLaunchAtLogin)
 
-            let layout = NSStackView(views: [row, tip, loginCheckbox])
+            browserTabsPopup.addItems(withTitles: BrowserTabMode.allCases.map { $0.title })
+            browserTabsPopup.target = self
+            browserTabsPopup.action = #selector(changeBrowserTabMode)
+            let tabOptions = NSStackView(views: [NSTextField(labelWithString: "Switcher items"), browserTabsPopup])
+            tabOptions.alignment = .centerY
+            tabOptions.spacing = 10
+
+            let layout = NSStackView(views: [row, tip, tabOptions, loginCheckbox])
             layout.orientation = .vertical
             layout.alignment = .leading
             layout.spacing = 14
@@ -135,6 +143,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         let shortcut = Shortcut()
         modifierPopup.selectItem(at: shortcut.modifierIndex)
         keyPopup.selectItem(at: shortcut.keyIndex)
+        browserTabsPopup.selectItem(at: BrowserTabMode.current.rawValue)
         refreshLoginCheckbox()
         NSApp.activate(ignoringOtherApps: true)
         preferences?.makeKeyAndOrderFront(nil)
@@ -144,6 +153,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         defaults.set(modifierPopup.indexOfSelectedItem, forKey: "shortcutModifier")
         defaults.set(keyPopup.indexOfSelectedItem, forKey: "shortcutKey")
         monitor.shortcut = Shortcut()
+    }
+
+    @objc private func changeBrowserTabMode() {
+        defaults.set(browserTabsPopup.indexOfSelectedItem, forKey: BrowserTabMode.preferenceKey)
     }
 
     private func refreshLoginCheckbox() {

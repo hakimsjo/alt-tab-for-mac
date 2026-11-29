@@ -71,8 +71,8 @@ enum WindowPreviews {
             let titled = candidates.filter { target.title != nil && $0.target.title == target.title }
             if titled.count == 1 {
                 proposals[index] = titled[0].id
-            } else if candidates.count == 1,
-                      target.title == nil || (candidates[0].target.title ?? "").isEmpty {
+            } else if candidates.count == 1 {
+                // A browser can report different titles to Accessibility and the capture API.
                 proposals[index] = candidates[0].id
             }
         }

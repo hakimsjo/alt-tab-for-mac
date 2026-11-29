@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-private func attribute<T>(_ attribute: String, of element: AXUIElement) -> T? {
+func attribute<T>(_ attribute: String, of element: AXUIElement) -> T? {
     var result: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, attribute as CFString, &result) == .success else { return nil }
     return result as? T
@@ -35,10 +35,18 @@ private struct SwitchableWindow {
     }
 }
 
+private struct SwitcherItem {
+    let window: SwitchableWindow
+    var tab: BrowserTab? = nil
+
+    var title: String { tab?.title ?? window.title }
+    var previewTarget: PreviewTarget? { tab == nil ? window.previewTarget : nil }
+}
+
 final class WindowSwitcher {
     private var recentApps: [pid_t] = []
     private var activationObserver: NSObjectProtocol?
-    private var windows: [SwitchableWindow] = []
+    private var items: [SwitcherItem] = []
     private var selected = 0
     private var panel: NSPanel?
     private var displayBounds: NSRect = .zero
@@ -47,6 +55,7 @@ final class WindowSwitcher {
     private var previewPage: Range<Int>?
     private var previewTask: Task<Void, Never>?
     private var previewSession = UUID()
+    private var tabTask: Task<Void, Never>?
 
     init() {
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
@@ -73,9 +82,12 @@ final class WindowSwitcher {
         case let .cycle(backward):
             cycle(backward: backward)
         case .commit:
-            let target = windows.indices.contains(selected) ? windows[selected] : nil
+            let target = items.indices.contains(selected) ? items[selected] : nil
             dismiss()
-            if let target = target { activate(target) }
+            if let target = target {
+                activate(target.window)
+                target.tab?.select()
+            }
         case .cancel:
             dismiss()
         }
@@ -132,17 +144,18 @@ final class WindowSwitcher {
 
     private func cycle(backward: Bool) {
         let step = backward ? -1 : 1
-        if windows.isEmpty {
+        if items.isEmpty {
             let snapshot = snapshot()
-            windows = snapshot.windows
-            guard !windows.isEmpty else { return }
-            selected = snapshot.current.map { ($0 + step + windows.count) % windows.count }
-                ?? (backward ? windows.count - 1 : 0)
+            items = snapshot.windows.map { SwitcherItem(window: $0) }
+            guard !items.isEmpty else { return }
+            selected = snapshot.current.map { ($0 + step + items.count) % items.count }
+                ?? (backward ? items.count - 1 : 0)
             let pointer = NSEvent.mouseLocation
             displayBounds = (NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main)?
                 .visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
+            loadTabs(for: snapshot.windows)
         } else {
-            selected = (selected + step + windows.count) % windows.count
+            selected = (selected + step + items.count) % items.count
         }
         render()
     }
@@ -150,7 +163,9 @@ final class WindowSwitcher {
     private func dismiss() {
         panel?.orderOut(nil)
         panel = nil
-        windows.removeAll()
+        items.removeAll()
+        tabTask?.cancel()
+        tabTask = nil
         previewTask?.cancel()
         previewTask = nil
         previewPage = nil
@@ -171,14 +186,35 @@ final class WindowSwitcher {
         AXUIElementPerformAction(target.element, kAXRaiseAction as CFString)
     }
 
+    private func loadTabs(for windows: [SwitchableWindow]) {
+        let mode = BrowserTabMode.current
+        let browserWindows = windows.filter { mode.includes(bundleIdentifier: $0.app.bundleIdentifier) }
+        guard !browserWindows.isEmpty else { return }
+        let session = previewSession
+        tabTask = Task.detached(priority: .userInitiated) { [weak self] in
+            for window in browserWindows {
+                guard !Task.isCancelled else { return }
+                let tabs = BrowserTab.inWindow(window.element, isCancelled: { Task.isCancelled })
+                guard !tabs.isEmpty else { continue }
+                await self?.appendTabs(tabs, in: window, session: session)
+            }
+        }
+    }
+
+    @MainActor private func appendTabs(_ tabs: [BrowserTab], in window: SwitchableWindow, session: UUID) {
+        guard !Task.isCancelled, previewSession == session else { return }
+        items.append(contentsOf: tabs.map { SwitcherItem(window: window, tab: $0) })
+        render()
+    }
+
     private func loadPreviews(for page: Range<Int>) {
         guard previewPage != page else { return }
         previewPage = page
         previewTask?.cancel()
         let indices = ([selected] + page.filter { $0 != selected }).filter { thumbnails[$0] == nil }
         guard !indices.isEmpty else { return }
-        let targets = Dictionary(uniqueKeysWithValues: windows.enumerated().compactMap { index, window in
-            window.previewTarget.map { (index, $0) }
+        let targets = Dictionary(uniqueKeysWithValues: items.enumerated().compactMap { index, item in
+            item.previewTarget.map { (index, $0) }
         })
         guard indices.contains(where: { targets[$0] != nil }) else { return }
         let session = previewSession
@@ -201,11 +237,11 @@ final class WindowSwitcher {
         let availableHeight = max(1, displayBounds.height - 4 * inset - footerHeight)
         let cardWidth = min(224, availableWidth)
         let cardHeight = min(160, availableHeight)
-        let columns = min(windows.count, 4, Int((availableWidth + gap) / (cardWidth + gap)))
+        let columns = min(items.count, 4, Int((availableWidth + gap) / (cardWidth + gap)))
         let rows = min(3, Int((availableHeight + gap) / (cardHeight + gap)))
         let pageSize = columns * rows
         let start = selected / pageSize * pageSize
-        let end = min(start + pageSize, windows.count)
+        let end = min(start + pageSize, items.count)
         let visibleRows = (end - start + columns - 1) / columns
         let width = 2 * inset + CGFloat(columns) * (cardWidth + gap) - gap
         let height = 2 * inset + CGFloat(visibleRows) * (cardHeight + gap) - gap + footerHeight
@@ -239,7 +275,8 @@ final class WindowSwitcher {
 
         previewViews.removeAll()
         for index in start..<end {
-            let window = windows[index]
+            let item = items[index]
+            let app = item.window.app
             let x = inset + CGFloat((index - start) % columns) * (cardWidth + gap)
             let y = height - inset - cardHeight - CGFloat((index - start) / columns) * (cardHeight + gap)
             let card = NSView(frame: NSRect(x: x, y: y, width: cardWidth, height: cardHeight))
@@ -251,26 +288,35 @@ final class WindowSwitcher {
             card.layer?.borderWidth = isSelected ? 2 : 1
 
             let icon = NSImageView(frame: NSRect(x: 9, y: cardHeight - 29, width: 20, height: 20))
-            icon.image = window.app.icon
+            icon.image = app.icon
             card.addSubview(icon)
 
-            let title = NSTextField(labelWithString: window.title)
+            let title = NSTextField(labelWithString: item.title)
             title.font = .systemFont(ofSize: 13, weight: .semibold)
             title.lineBreakMode = .byTruncatingTail
-            title.toolTip = window.title
+            title.toolTip = item.title
             title.frame = NSRect(x: 35, y: cardHeight - 27, width: max(0, cardWidth - 44), height: 17)
             card.addSubview(title)
 
-            let preview = NSImageView(frame: NSRect(x: 8, y: 8, width: max(0, cardWidth - 16),
-                                                   height: max(0, cardHeight - 44)))
-            preview.imageScaling = .scaleProportionallyDown
-            preview.image = thumbnails[index] ?? window.app.icon
-            previewViews[index] = preview
-            card.addSubview(preview)
+            if item.tab != nil {
+                let browser = NSTextField(labelWithString: "\(app.localizedName ?? "Browser") · Tab")
+                browser.textColor = .secondaryLabelColor
+                browser.font = .systemFont(ofSize: 11)
+                browser.lineBreakMode = .byTruncatingTail
+                browser.frame = NSRect(x: 35, y: cardHeight - 45, width: max(0, cardWidth - 44), height: 15)
+                card.addSubview(browser)
+            } else {
+                let preview = NSImageView(frame: NSRect(x: 8, y: 8, width: max(0, cardWidth - 16),
+                                                       height: max(0, cardHeight - 44)))
+                preview.imageScaling = .scaleProportionallyDown
+                preview.image = thumbnails[index] ?? app.icon
+                previewViews[index] = preview
+                card.addSubview(preview)
+            }
             background.addSubview(card)
         }
 
-        let footer = NSTextField(labelWithString: "\(selected + 1) of \(windows.count)   ·   Esc to cancel")
+        let footer = NSTextField(labelWithString: "\(selected + 1) of \(items.count)   ·   Esc to cancel")
         footer.alignment = .center
         footer.font = .systemFont(ofSize: 11)
         footer.frame = NSRect(x: 0, y: 13, width: width, height: 16)

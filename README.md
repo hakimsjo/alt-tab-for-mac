@@ -1,6 +1,6 @@
 # Alt Tab for Mac
 
-Alt Tab for Mac is a native macOS menu bar utility for switching between open windows. It runs by the clock and has no Dock icon.
+Alt Tab for Mac is a native macOS menu bar utility for switching between open windows and, optionally, browser tabs. It runs by the clock and has no Dock icon.
 
 ## Install from source
 
@@ -26,8 +26,12 @@ Hold **Option** and tap **Tab**. Keep holding **Option** and tap **Tab** again t
 
 Each eligible window gets its own card with an app icon, title, and content thumbnail when available. A bright outline marks the selected card. If there are more cards than fit, cycling advances to the next page. Minimized, hidden, protected, or otherwise uncapturable windows use an app-icon placeholder. Selecting a minimized window attempts to restore it.
 
+In **Preferences… → Switcher items**, choose **Windows only** (the default), **Windows plus tabs from Google Chrome**, or **Windows plus tabs from all supported browsers**. The last option looks for tabs in Google Chrome, Safari, Microsoft Edge, Brave, and Firefox. Tabs appear after windows as the switcher discovers them, with the tab title and browser name. Selecting a tab raises its browser window and selects that tab.
+
+Tab switching uses the same Accessibility permission as window switching. It requires no Automation prompt, extension, or Screen Recording access. The switcher lists tabs that the supported browser exposes as selectable controls in its native Accessibility tab strip. Browser versions or layouts that hide the tab strip or omit tab controls may expose fewer tabs. Other browsers, including Arc and Opera, currently appear as windows only because this app has no verified tab integration for them.
+
 Use **Preferences…** in the menu bar to choose a modifier combination and key or enable **Launch at login**. For combinations with multiple modifiers, releasing any required modifier confirms the selection. macOS and other utilities may reserve some combinations. On macOS 13 or later, approve the login item in System Settings if prompted. Disable **Launch at login** before removing the app.
 
-The switcher uses AppKit, a Core Graphics session event tap, and the macOS Accessibility API. It lists windows reported by regular apps, groups them by app, and orders apps by recent activation while it is running. Windows that apps omit from Accessibility cannot be selected. Thumbnail capture uses ScreenCaptureKit on macOS 14 and later when built with Xcode 15 or later, and Core Graphics on Monterey and Ventura. If macOS cannot uniquely match an Accessibility window to a capture source, its card uses the placeholder. Window visibility and focus across Spaces, full-screen apps, and apps with custom Accessibility behavior depend on macOS and the target app. Secure input can temporarily prevent the shortcut from reaching the app.
+The switcher uses AppKit, a Core Graphics session event tap, and the macOS Accessibility API. It lists windows reported by regular apps, groups them by app, and orders apps by recent activation while it is running. Windows that apps omit from Accessibility cannot be selected. Thumbnail capture uses ScreenCaptureKit on macOS 14 and later when built with Xcode 15 or later, and Core Graphics on Monterey and Ventura. Accessibility and the capture API can report different window titles. A unique match by process and frame can still produce a thumbnail, and ambiguous matches use the icon placeholder. Window visibility and focus across Spaces, full-screen apps, and apps with custom Accessibility behavior depend on macOS and the target app. Secure input can temporarily prevent the shortcut from reaching the app.
 
 The bundled login helper opens the main app once at sign-in. It is managed through Service Management, with the legacy login-item API on Monterey and `SMAppService` on newer macOS releases. [Apple’s Service Management documentation](https://developer.apple.com/documentation/servicemanagement/)
