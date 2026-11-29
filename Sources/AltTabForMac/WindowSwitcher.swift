@@ -11,6 +11,28 @@ private struct SwitchableWindow {
     let app: NSRunningApplication
     let element: AXUIElement
     let title: String
+    let previewTarget: PreviewTarget?
+
+    init(app: NSRunningApplication, element: AXUIElement, title: String?, includePreview: Bool) {
+        self.app = app
+        self.element = element
+        self.title = title ?? app.localizedName ?? "Untitled Window"
+
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        if includePreview, !app.isHidden,
+           attribute(kAXMinimizedAttribute, of: element) != true,
+           let position: AXValue = attribute(kAXPositionAttribute, of: element),
+           let dimensions: AXValue = attribute(kAXSizeAttribute, of: element),
+           AXValueGetValue(position, .cgPoint, &origin),
+           AXValueGetValue(dimensions, .cgSize, &size),
+           size.width > 0, size.height > 0 {
+            previewTarget = PreviewTarget(pid: app.processIdentifier, title: title,
+                                          frame: CGRect(origin: origin, size: size))
+        } else {
+            previewTarget = nil
+        }
+    }
 }
 
 final class WindowSwitcher {
@@ -19,6 +41,12 @@ final class WindowSwitcher {
     private var windows: [SwitchableWindow] = []
     private var selected = 0
     private var panel: NSPanel?
+    private var displayBounds: NSRect = .zero
+    private var thumbnails: [Int: NSImage] = [:]
+    private var previewViews: [Int: NSImageView] = [:]
+    private var previewPage: Range<Int>?
+    private var previewTask: Task<Void, Never>?
+    private var previewSession = UUID()
 
     init() {
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
@@ -55,6 +83,7 @@ final class WindowSwitcher {
 
     private func snapshot() -> (windows: [SwitchableWindow], current: Int?) {
         let workspace = NSWorkspace.shared
+        let includePreviews = CGPreflightScreenCaptureAccess()
         let frontmost = workspace.frontmostApplication?.processIdentifier
         let apps = workspace.runningApplications.filter {
             $0.activationPolicy == .regular && !$0.isTerminated &&
@@ -94,7 +123,7 @@ final class WindowSwitcher {
                 }
                 result.append(SwitchableWindow(
                     app: app, element: element,
-                    title: title.flatMap { $0.isEmpty ? nil : $0 } ?? app.localizedName ?? "Untitled Window"
+                    title: title.flatMap { $0.isEmpty ? nil : $0 }, includePreview: includePreviews
                 ))
             }
         }
@@ -109,6 +138,9 @@ final class WindowSwitcher {
             guard !windows.isEmpty else { return }
             selected = snapshot.current.map { ($0 + step + windows.count) % windows.count }
                 ?? (backward ? windows.count - 1 : 0)
+            let pointer = NSEvent.mouseLocation
+            displayBounds = (NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main)?
+                .visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         } else {
             selected = (selected + step + windows.count) % windows.count
         }
@@ -119,6 +151,12 @@ final class WindowSwitcher {
         panel?.orderOut(nil)
         panel = nil
         windows.removeAll()
+        previewTask?.cancel()
+        previewTask = nil
+        previewPage = nil
+        previewSession = UUID()
+        thumbnails.removeAll()
+        previewViews.removeAll()
     }
 
     private func activate(_ target: SwitchableWindow) {
@@ -133,12 +171,44 @@ final class WindowSwitcher {
         AXUIElementPerformAction(target.element, kAXRaiseAction as CFString)
     }
 
+    private func loadPreviews(for page: Range<Int>) {
+        guard previewPage != page else { return }
+        previewPage = page
+        previewTask?.cancel()
+        let indices = ([selected] + page.filter { $0 != selected }).filter { thumbnails[$0] == nil }
+        guard !indices.isEmpty else { return }
+        let targets = Dictionary(uniqueKeysWithValues: windows.enumerated().compactMap { index, window in
+            window.previewTarget.map { (index, $0) }
+        })
+        guard indices.contains(where: { targets[$0] != nil }) else { return }
+        let session = previewSession
+        previewTask = Task { @MainActor [weak self] in
+            await WindowPreviews.load(targets: targets, indices: indices) { index, image in
+                guard !Task.isCancelled, let self = self, self.previewSession == session,
+                      self.previewPage == page else { return }
+                let thumbnail = NSImage(cgImage: image, size: .zero)
+                self.thumbnails[index] = thumbnail
+                self.previewViews[index]?.image = thumbnail
+            }
+        }
+    }
+
     private func render() {
-        let maxRows = 7
-        let start = max(0, min(selected - maxRows / 2, windows.count - maxRows))
-        let end = min(start + maxRows, windows.count)
-        let width: CGFloat = 480
-        let height = CGFloat(end - start) * 52 + 52
+        let inset: CGFloat = 14
+        let gap: CGFloat = 10
+        let footerHeight: CGFloat = 32
+        let availableWidth = max(1, displayBounds.width - 4 * inset)
+        let availableHeight = max(1, displayBounds.height - 4 * inset - footerHeight)
+        let cardWidth = min(224, availableWidth)
+        let cardHeight = min(160, availableHeight)
+        let columns = min(windows.count, 4, Int((availableWidth + gap) / (cardWidth + gap)))
+        let rows = min(3, Int((availableHeight + gap) / (cardHeight + gap)))
+        let pageSize = columns * rows
+        let start = selected / pageSize * pageSize
+        let end = min(start + pageSize, windows.count)
+        let visibleRows = (end - start + columns - 1) / columns
+        let width = 2 * inset + CGFloat(columns) * (cardWidth + gap) - gap
+        let height = 2 * inset + CGFloat(visibleRows) * (cardHeight + gap) - gap + footerHeight
 
         let overlay: NSPanel
         if let panel = panel {
@@ -167,31 +237,37 @@ final class WindowSwitcher {
         background.layer?.cornerRadius = 14
         background.layer?.masksToBounds = true
 
+        previewViews.removeAll()
         for index in start..<end {
             let window = windows[index]
-            let y = height - 16 - CGFloat(index - start + 1) * 52
-            let row = NSView(frame: NSRect(x: 14, y: y, width: width - 28, height: 48))
-            if index == selected {
-                row.wantsLayer = true
-                row.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.72).cgColor
-                row.layer?.cornerRadius = 8
-            }
-            let icon = NSImageView(frame: NSRect(x: 10, y: 8, width: 32, height: 32))
+            let x = inset + CGFloat((index - start) % columns) * (cardWidth + gap)
+            let y = height - inset - cardHeight - CGFloat((index - start) / columns) * (cardHeight + gap)
+            let card = NSView(frame: NSRect(x: x, y: y, width: cardWidth, height: cardHeight))
+            let isSelected = index == selected
+            card.wantsLayer = true
+            card.layer?.cornerRadius = 8
+            card.layer?.backgroundColor = NSColor.white.withAlphaComponent(isSelected ? 0.23 : 0.07).cgColor
+            card.layer?.borderColor = NSColor.white.withAlphaComponent(isSelected ? 0.95 : 0.14).cgColor
+            card.layer?.borderWidth = isSelected ? 2 : 1
+
+            let icon = NSImageView(frame: NSRect(x: 9, y: cardHeight - 29, width: 20, height: 20))
             icon.image = window.app.icon
-            row.addSubview(icon)
+            card.addSubview(icon)
 
             let title = NSTextField(labelWithString: window.title)
-            title.font = .systemFont(ofSize: 14, weight: .semibold)
+            title.font = .systemFont(ofSize: 13, weight: .semibold)
             title.lineBreakMode = .byTruncatingTail
-            title.frame = NSRect(x: 52, y: 24, width: row.frame.width - 64, height: 18)
-            row.addSubview(title)
+            title.toolTip = window.title
+            title.frame = NSRect(x: 35, y: cardHeight - 27, width: max(0, cardWidth - 44), height: 17)
+            card.addSubview(title)
 
-            let appName = NSTextField(labelWithString: window.app.localizedName ?? "")
-            appName.font = .systemFont(ofSize: 11)
-            appName.lineBreakMode = .byTruncatingTail
-            appName.frame = NSRect(x: 52, y: 8, width: title.frame.width, height: 14)
-            row.addSubview(appName)
-            background.addSubview(row)
+            let preview = NSImageView(frame: NSRect(x: 8, y: 8, width: max(0, cardWidth - 16),
+                                                   height: max(0, cardHeight - 44)))
+            preview.imageScaling = .scaleProportionallyDown
+            preview.image = thumbnails[index] ?? window.app.icon
+            previewViews[index] = preview
+            card.addSubview(preview)
+            background.addSubview(card)
         }
 
         let footer = NSTextField(labelWithString: "\(selected + 1) of \(windows.count)   ·   Esc to cancel")
@@ -200,12 +276,10 @@ final class WindowSwitcher {
         footer.frame = NSRect(x: 0, y: 13, width: width, height: 16)
         background.addSubview(footer)
 
-        let pointer = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
-        let bounds = screen?.visibleFrame ?? .zero
-        overlay.setFrame(NSRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+        overlay.setFrame(NSRect(x: displayBounds.midX - width / 2, y: displayBounds.midY - height / 2,
                                 width: width, height: height), display: false)
         overlay.contentView = background
         overlay.orderFrontRegardless()
+        loadPreviews(for: start..<end)
     }
 }
