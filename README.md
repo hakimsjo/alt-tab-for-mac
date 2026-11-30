@@ -18,7 +18,7 @@ Open the menu bar icon and choose **Allow Accessibility Access…**. On Monterey
 
 Accessibility grants the app permission to intercept the configured global shortcut, read open window titles, and raise the selected window. If the menu still shows **Keyboard Access Help…**, check **Input Monitoring** in the same Privacy settings if macOS requests it, then reopen the app. Replacing an ad-hoc signed build can require granting permission again.
 
-For thumbnails, choose **Enable Window Previews…** from the menu bar and allow Alt Tab for Mac under **Screen Recording** in System Preferences on Monterey, or **Screen Recording** / **Screen & System Audio Recording** under **Privacy & Security** in System Settings on newer versions. Quit and reopen the app if macOS asks. Window switching works with titles and app icons while permission is disabled. The app captures still images of individual windows while the switcher is open and keeps them in memory until the switcher closes.
+For thumbnails, choose **Enable Window Previews…** from the menu bar and allow Alt Tab for Mac under **Screen Recording** in System Preferences on Monterey, or **Screen Recording** / **Screen & System Audio Recording** under **Privacy & Security** in System Settings on newer versions. Quit and reopen the app if macOS asks. Window switching works with titles and app icons while permission is disabled. The app captures still images of individual windows. Window card previews last until the switcher closes, and Chrome tab previews are cached in memory across openings.
 
 ## Switch windows
 
@@ -28,7 +28,9 @@ Each eligible window gets its own card with an app icon, title, and content thum
 
 In **Preferences… → Switcher items**, choose **Windows only** (the default), **Windows plus tabs from Google Chrome**, or **Windows plus tabs from all supported browsers**. The last option looks for tabs in Google Chrome, Safari, Microsoft Edge, Brave, and Firefox. Tabs appear after windows as the switcher discovers them, with the tab title and browser name. Selecting a tab raises its browser window and selects that tab.
 
-The active tab's card shares its window's thumbnail when Accessibility identifies the selected tab and window capture is available. macOS captures the window as a whole, so it only shows the page currently displayed in that window. Background tab cards show the tab title and browser icon. Select a background tab to bring it into view, then reopen the switcher to preview it. To see only window cards, choose **Preferences… → Switcher items → Windows only**.
+Chrome tab cards reuse their last captured thumbnail. When a visible card needs its first thumbnail, the switcher can briefly select that tab to capture its window, then restore the original tab and focus. The cache refreshes when Chrome, a Chrome window, or one of its tabs becomes active. A background tab's preview can be stale until the tab becomes active again. Cards use the browser icon while a thumbnail is unavailable.
+
+For other supported browsers, the selected tab shares its window's thumbnail when Accessibility identifies it and window capture is available. Their background tab cards show the tab title and browser icon.
 
 Tab switching uses the same Accessibility permission as window switching. It requires no Automation prompt, extension, or Screen Recording access. The switcher lists tabs that the supported browser exposes as selectable controls in its native Accessibility tab strip. Browser versions or layouts that hide the tab strip or omit tab controls may expose fewer tabs. Other browsers, including Arc and Opera, currently appear as windows only because this app has no verified tab integration for them.
 
