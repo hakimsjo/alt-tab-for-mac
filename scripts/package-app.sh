@@ -7,12 +7,13 @@ bin_dir=$(swift build -c release --show-bin-path)
 
 app="dist/Alt Tab for Mac.app"
 helper="$app/Contents/Library/LoginItems/Alt Tab Login Helper.app"
-mkdir -p "$app/Contents/MacOS" "$helper/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$helper/Contents/MacOS"
 
 install -m 755 "$bin_dir/AltTabForMac" "$app/Contents/MacOS/AltTabForMac"
 rm -f "$app/Contents/MacOS/ChromePreviewHost"
 install -m 755 "$bin_dir/AltTabLoginHelper" "$helper/Contents/MacOS/AltTabLoginHelper"
 cp packaging/App-Info.plist "$app/Contents/Info.plist"
+cp packaging/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cp packaging/LoginHelper-Info.plist "$helper/Contents/Info.plist"
 
 identity=${CODE_SIGN_IDENTITY:--}

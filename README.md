@@ -12,6 +12,8 @@ The minimum supported version is macOS 12 Monterey, the last macOS major version
 
 The packaging script signs both app bundles ad hoc for local use by default. Set `CODE_SIGN_IDENTITY` to use an installed signing identity. A local build is intended for the Mac where it was built.
 
+The [app icon source](scripts/generate-app-icon.swift) draws the overlapping windows from the menu bar symbol. Run `swift scripts/generate-app-icon.swift` to regenerate the bundled icon and its [PNG preview](packaging/AppIcon-preview.png).
+
 ## Grant access
 
 Open the menu bar icon and choose **Allow Accessibility Access…**. On Monterey, open **System Preferences → Security & Privacy → Privacy → Accessibility**, unlock the panel, and enable **Alt Tab for Mac**. On newer versions, use **System Settings → Privacy & Security → Accessibility**. Add the installed app with the plus button if it is missing, and quit and reopen the app if macOS asks.
