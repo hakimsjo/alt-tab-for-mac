@@ -8,6 +8,8 @@
     <string>AltTabForMac</string>
     <key>CFBundleName</key>
     <string>Alt Tab for Mac</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key>
