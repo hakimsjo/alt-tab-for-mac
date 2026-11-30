@@ -4,6 +4,7 @@ import ApplicationServices
 enum BrowserTabMode: Int, CaseIterable {
     case windowsOnly, chrome, all
 
+    static let chromeBundleIdentifier = "com.google.Chrome"
     static let preferenceKey = "browserTabMode"
     static var current: Self {
         Self(rawValue: UserDefaults.standard.integer(forKey: preferenceKey)) ?? .windowsOnly
@@ -19,7 +20,7 @@ enum BrowserTabMode: Int, CaseIterable {
 
     func includes(bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier, self != .windowsOnly else { return false }
-        if id == "com.google.Chrome" { return true }
+        if id == Self.chromeBundleIdentifier { return true }
         return self == .all && [
             "com.apple.Safari", "com.microsoft.edgemac", "com.brave.Browser", "org.mozilla.firefox"
         ].contains(id)
@@ -46,13 +47,21 @@ struct BrowserTab {
         self.element = element
         self.canPress = canPress
         self.selectionAttribute = writableSelection
-        let label: String? = attribute(kAXTitleAttribute, of: element)
-        let description: String? = attribute(kAXDescriptionAttribute, of: element)
-        self.title = [label, description].compactMap { $0 }.first { !$0.isEmpty } ?? "Untitled Tab"
+        self.title = Self.title(of: element)
     }
 
-    func select() {
-        if isSelected { return }
+    private static func title(of element: AXUIElement) -> String {
+        if let title: String = attribute(kAXTitleAttribute, of: element), !title.isEmpty { return title }
+        if let description: String = attribute(kAXDescriptionAttribute, of: element), !description.isEmpty {
+            return description
+        }
+        return "Untitled Tab"
+    }
+
+    var matchesCurrentTitle: Bool { title == Self.title(of: element) }
+
+    func select(force: Bool = false) {
+        if !force, isSelected { return }
         if canPress, AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { return }
         if let name = selectionAttribute {
             AXUIElementSetAttributeValue(element, name as CFString, kCFBooleanTrue)
