@@ -39,7 +39,6 @@ private struct SwitcherItem {
     let window: SwitchableWindow
     let tab: BrowserTab?
     let previewIndex: Int?
-    var chromePreviewRequest: ChromePreviewRequest?
 
     var title: String { tab?.title ?? window.title }
     var chromeTabKey: ChromeTabKey? {
@@ -79,9 +78,10 @@ final class WindowSwitcher {
     private var tabTask: Task<Void, Never>?
     private var chromePreviews: [ChromeTabKey: NSImage] = [:]
     private var chromePreviewViews: [ChromeTabKey: NSImageView] = [:]
-    private var activeChromeTab: (key: ChromeTabKey, tab: BrowserTab)?
-    private var activeChromeTask: Task<Void, Never>?
-    private var chromeRefreshTimer: Timer?
+    private var attemptedChromePreviews: Set<ChromeTabKey> = []
+    private var restoreChromePreview: (() -> Void)?
+    private var chromeCaptureDeadline: Task<Void, Never>?
+    private var requestedPreviewPage: Range<Int>?
     private var showsPreviews = false
 
     init() {
@@ -92,19 +92,14 @@ final class WindowSwitcher {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] notification in
             guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  app.activationPolicy == .regular else { return }
+                  app.activationPolicy == .regular, app.isActive,
+                  self?.restoreChromePreview == nil else { return }
             self?.recentApps.removeAll { $0 == app.processIdentifier }
             self?.recentApps.insert(app.processIdentifier, at: 0)
-            self?.activeChromeTab = nil
-            self?.activeChromeTask?.cancel()
-        }
-        chromeRefreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.refreshActiveChromeTab()
         }
     }
 
     deinit {
-        chromeRefreshTimer?.invalidate()
         if let activationObserver = activationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
         }
@@ -178,7 +173,6 @@ final class WindowSwitcher {
     private func cycle(backward: Bool) {
         let step = backward ? -1 : 1
         if items.isEmpty {
-            activeChromeTask?.cancel()
             let snapshot = snapshot()
             let chromeWindows = Set(snapshot.windows.filter {
                 $0.app.bundleIdentifier == BrowserTabMode.chromeBundleIdentifier
@@ -200,8 +194,9 @@ final class WindowSwitcher {
         render()
     }
 
-    private func dismiss() {
+    func dismiss() {
         previewTask?.cancel()
+        restoreChromePreview?()
         panel?.orderOut(nil)
         panel = nil
         items.removeAll()
@@ -209,6 +204,8 @@ final class WindowSwitcher {
         tabTask = nil
         previewTask = nil
         previewPage = nil
+        requestedPreviewPage = nil
+        attemptedChromePreviews.removeAll()
         previewSession = UUID()
         thumbnails.removeAll()
         previewViews.removeAll()
@@ -223,8 +220,12 @@ final class WindowSwitcher {
         }
         if target.app.isHidden { target.app.unhide() }
         target.app.activate(options: [.activateIgnoringOtherApps])
-        AXUIElementSetAttributeValue(target.element, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementPerformAction(target.element, kAXRaiseAction as CFString)
+        raise(target.element)
+    }
+
+    private func raise(_ window: AXUIElement) {
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
     }
 
     private func focusedWindow(of app: NSRunningApplication) -> AXUIElement? {
@@ -239,99 +240,82 @@ final class WindowSwitcher {
         chromePreviews = chromePreviews.filter { $0.key.window != windowKey || liveKeys.contains($0.key) }
     }
 
-    @MainActor private func captureChromePreview(
-        for item: SwitcherItem, isCurrent: () -> Bool = { true }
-    ) async -> Bool {
+    @MainActor private func populateChromePreview(for item: SwitcherItem) async {
+        let window = item.window
         guard let tab = item.tab, let key = item.chromeTabKey,
-              tab.isSelected, tab.matchesCurrentTitle else { return false }
-        // The window title can change when Chrome selects a different tab.
-        let title: String? = attribute(kAXTitleAttribute, of: item.window.element)
-        let window = SwitchableWindow(app: item.window.app, element: item.window.element,
-                                      title: title, includePreview: true)
-        guard let target = window.previewTarget else { return false }
-        var captured = false
+              chromePreviews[key] == nil, !attemptedChromePreviews.contains(key),
+              CGPreflightScreenCaptureAccess(), !window.app.isTerminated,
+              !window.app.isHidden, attribute(kAXMinimizedAttribute, of: window.element) != true,
+              tab.matchesCurrentTitle else { return }
+
+        let needsSelection = !tab.isSelected
+        if needsSelection {
+            // Read live selection state from this window's discovered tabs before changing it.
+            let selectedTabs = items.compactMap { candidate -> BrowserTab? in
+                guard candidate.window.element == window.element,
+                      let tab = candidate.tab, tab.isSelected else { return nil }
+                return tab
+            }
+            guard selectedTabs.count == 1, let originalTab = selectedTabs.first,
+                  let originalApp = NSWorkspace.shared.frontmostApplication else { return }
+            let originalWindow = focusedWindow(of: originalApp)
+            let chromeWindow = originalApp == window.app ? originalWindow : focusedWindow(of: window.app)
+            restoreChromePreview = { [weak self] in
+                guard let self = self else { return }
+                defer {
+                    self.chromeCaptureDeadline?.cancel()
+                    self.chromeCaptureDeadline = nil
+                    self.restoreChromePreview = nil
+                }
+                originalTab.select(force: true)
+                if !window.app.isTerminated, originalApp != window.app,
+                   let chromeWindow = chromeWindow, self.focusedWindow(of: window.app) != chromeWindow {
+                    self.raise(chromeWindow)
+                }
+                if !originalApp.isTerminated, !originalApp.isActive {
+                    originalApp.activate(options: [.activateIgnoringOtherApps])
+                }
+                if !originalApp.isTerminated, let originalWindow = originalWindow,
+                   self.focusedWindow(of: originalApp) != originalWindow {
+                    self.raise(originalWindow)
+                }
+            }
+        }
+        // Dismissal or a page change can restore focus synchronously before proceeding.
+        defer {
+            if !Task.isCancelled { restoreChromePreview?() }
+        }
+
+        attemptedChromePreviews.insert(key)
+        if needsSelection {
+            tab.select()
+            // Give Chrome a chance to update its selection and draw the page.
+            for _ in 0..<5 {
+                do { try await Task.sleep(nanoseconds: 80_000_000) } catch { return }
+                if tab.isSelected { break }
+            }
+        }
+        guard !Task.isCancelled, tab.isSelected, tab.matchesCurrentTitle else { return }
+        let title: String? = attribute(kAXTitleAttribute, of: window.element)
+        let current = SwitchableWindow(app: window.app, element: window.element,
+                                       title: title, includePreview: true)
+        guard let target = current.previewTarget else { return }
+        // Bound how long Chrome can remain on the temporary tab if window capture stalls.
+        var expired = false
+        if needsSelection {
+            chromeCaptureDeadline = Task { @MainActor [weak self] in
+                do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+                guard !Task.isCancelled else { return }
+                expired = true
+                self?.restoreChromePreview?()
+            }
+        }
         await WindowPreviews.load(targets: [0: target], indices: [0]) { _, image in
-            guard !Task.isCancelled, !window.app.isTerminated, isCurrent(),
+            guard !Task.isCancelled, !expired, !window.app.isTerminated,
                   tab.isSelected, tab.matchesCurrentTitle else { return }
             let thumbnail = NSImage(cgImage: image, size: .zero)
             self.chromePreviews[key] = thumbnail
             self.chromePreviewViews[key]?.image = thumbnail
-            captured = true
-        }
-        return captured
-    }
-
-    @MainActor private func populateChromePreview(for item: SwitcherItem) async {
-        guard let tab = item.tab, let key = item.chromeTabKey,
-              tab.matchesCurrentTitle, !item.window.app.isTerminated else { return }
-        if let request = item.chromePreviewRequest {
-            let element = item.window.element
-            let job = Task.detached(priority: .userInitiated) { () -> CGImage? in
-                guard let image = request.capture() else { return nil }
-                let tabs = BrowserTab.inWindow(element, isCancelled: { Task.isCancelled })
-                guard !Task.isCancelled, tabs.map(\.title) == request.titles,
-                      tabs[request.target].element == tab.element,
-                      tabs[request.selected].isSelected else { return nil }
-                return image
-            }
-            #if compiler(>=5.7)
-            let capture = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
-            #else
-            let capture = await withTaskCancellationHandler(handler: { job.cancel() }, operation: { await job.value })
-            #endif
-            guard !Task.isCancelled, !item.window.app.isTerminated, tab.matchesCurrentTitle else { return }
-            if let capture = capture {
-                let thumbnail = NSImage(cgImage: capture, size: .zero)
-                chromePreviews[key] = thumbnail
-                chromePreviewViews[key]?.image = thumbnail
-                return
-            }
-        }
-        if chromePreviews[key] == nil {
-            _ = await captureChromePreview(for: item)
-        }
-    }
-
-    private func refreshActiveChromeTab() {
-        guard items.isEmpty, activeChromeTask == nil else { return }
-        guard BrowserTabMode.current != .windowsOnly, CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else {
-            activeChromeTab = nil
-            chromePreviews.removeAll()
-            return
-        }
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              app.bundleIdentifier == BrowserTabMode.chromeBundleIdentifier,
-              let focused = focusedWindow(of: app) else {
-            activeChromeTab = nil
-            return
-        }
-        let window = SwitchableWindow(app: app, element: focused, title: nil, includePreview: false)
-        let windowKey = ChromeWindowKey(window)
-        if let active = activeChromeTab, active.key.window == windowKey,
-           active.tab.isSelected, active.tab.matchesCurrentTitle { return }
-        activeChromeTab = nil
-        activeChromeTask = Task { @MainActor [weak self] in
-            defer { self?.activeChromeTask = nil }
-            let scan = Task.detached { BrowserTab.inWindow(focused, isCancelled: { Task.isCancelled }) }
-            #if compiler(>=5.7)
-            let tabs = await withTaskCancellationHandler(operation: { await scan.value }, onCancel: { scan.cancel() })
-            #else
-            let tabs = await withTaskCancellationHandler(handler: { scan.cancel() }, operation: { await scan.value })
-            #endif
-            guard !Task.isCancelled, let self = self, self.items.isEmpty,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-                  self.focusedWindow(of: app) == focused else { return }
-            self.pruneChromeTabs(in: window, keeping: tabs)
-            let selected = tabs.filter { $0.isSelected }
-            guard selected.count == 1, let tab = selected.first else { return }
-            let item = SwitcherItem(window: window, tab: tab, previewIndex: nil)
-            let captured = await self.captureChromePreview(for: item) {
-                NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier &&
-                    self.focusedWindow(of: app) == focused
-            }
-            if captured, let key = item.chromeTabKey {
-                self.activeChromeTab = (key, tab)
-            }
         }
     }
 
@@ -357,26 +341,9 @@ final class WindowSwitcher {
         guard !Task.isCancelled, previewSession == session else { return }
         let window = items[windowIndex].window
         let isChrome = window.app.bundleIdentifier == BrowserTabMode.chromeBundleIdentifier
-        let frame = window.previewTarget?.frame
-        let sharesChromeBounds = isChrome && items.enumerated().contains { index, item in
-            guard index != windowIndex, item.tab == nil,
-                  item.window.app.bundleIdentifier == BrowserTabMode.chromeBundleIdentifier,
-                  let frame = frame, let other = item.window.previewTarget?.frame else { return false }
-            // Both bounds could be within the companion's matching tolerance.
-            return abs(frame.minX - other.minX) <= 4 && abs(frame.minY - other.minY) <= 4 &&
-                abs(frame.width - other.width) <= 4 && abs(frame.height - other.height) <= 4
-        }
-        let titles = tabs.map(\.title)
         let tabItems = tabs.enumerated().map { index, tab in
-            var item = SwitcherItem(window: window, tab: tab,
-                                    previewIndex: !isChrome && index == activeTab ? windowIndex : nil)
-            if isChrome, !sharesChromeBounds, let selected = activeTab, index != selected, let frame = frame {
-                item.chromePreviewRequest = ChromePreviewRequest(
-                    x: frame.minX, y: frame.minY, width: frame.width, height: frame.height,
-                    titles: titles, selected: selected, target: index
-                )
-            }
-            return item
+            SwitcherItem(window: window, tab: tab,
+                         previewIndex: !isChrome && index == activeTab ? windowIndex : nil)
         }
         if isChrome { pruneChromeTabs(in: window, keeping: tabs) }
         items.append(contentsOf: tabItems)
@@ -384,9 +351,13 @@ final class WindowSwitcher {
     }
 
     private func loadPreviews(for page: Range<Int>) {
+        requestedPreviewPage = page
         guard previewPage != page else { return }
-        previewPage = page
+        if previewTask != nil, previewPage?.lowerBound == page.lowerBound { return }
         previewTask?.cancel()
+        restoreChromePreview?()
+        previewTask = nil
+        previewPage = page
         var pending = Set<Int>()
         let indices = ([selected] + page.filter { $0 != selected }).compactMap { index -> Int? in
             guard let source = items[index].previewIndex, thumbnails[source] == nil,
@@ -395,7 +366,7 @@ final class WindowSwitcher {
         }
         let chromeItems = ([selected] + page.filter { $0 != selected }).map { items[$0] }.filter {
             guard let key = $0.chromeTabKey else { return false }
-            return $0.window.previewTarget != nil && ($0.chromePreviewRequest != nil || chromePreviews[key] == nil)
+            return $0.window.previewTarget != nil && chromePreviews[key] == nil && !attemptedChromePreviews.contains(key)
         }
         guard !indices.isEmpty || !chromeItems.isEmpty else { return }
         let targets = Dictionary(uniqueKeysWithValues: items.enumerated().compactMap { index, item -> (Int, PreviewTarget)? in
@@ -404,9 +375,18 @@ final class WindowSwitcher {
         })
         let session = previewSession
         previewTask = Task { @MainActor [weak self] in
+            guard let self = self, !Task.isCancelled else { return }
+            defer {
+                if !Task.isCancelled, self.previewSession == session {
+                    self.previewTask = nil
+                    if let requested = self.requestedPreviewPage, requested != page {
+                        self.loadPreviews(for: requested)
+                    }
+                }
+            }
             if !indices.isEmpty {
                 await WindowPreviews.load(targets: targets, indices: indices) { index, image in
-                    guard !Task.isCancelled, let self = self, self.previewSession == session,
+                    guard !Task.isCancelled, self.previewSession == session,
                           self.previewPage == page else { return }
                     let thumbnail = NSImage(cgImage: image, size: .zero)
                     self.thumbnails[index] = thumbnail
@@ -414,7 +394,7 @@ final class WindowSwitcher {
                 }
             }
             for item in chromeItems {
-                guard !Task.isCancelled, let self = self, self.previewSession == session else { return }
+                guard !Task.isCancelled, self.previewSession == session else { return }
                 await self.populateChromePreview(for: item)
             }
         }

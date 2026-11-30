@@ -5,9 +5,7 @@ let package = Package(
     name: "AltTabForMac",
     platforms: [.macOS(.v12)],
     targets: [
-        .target(name: "ChromePreviewTransport"),
-        .executableTarget(name: "AltTabForMac", dependencies: ["ChromePreviewTransport"]),
-        .executableTarget(name: "ChromePreviewHost", dependencies: ["ChromePreviewTransport"]),
+        .executableTarget(name: "AltTabForMac"),
         .executableTarget(name: "AltTabLoginHelper")
     ]
 )
