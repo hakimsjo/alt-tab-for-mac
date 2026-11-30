@@ -39,6 +39,7 @@ private struct SwitcherItem {
     let window: SwitchableWindow
     let tab: BrowserTab?
     let previewIndex: Int?
+    var chromePreviewRequest: ChromePreviewRequest?
 
     var title: String { tab?.title ?? window.title }
     var chromeTabKey: ChromeTabKey? {
@@ -63,15 +64,6 @@ private struct ChromeTabKey: Hashable {
     let title: String
 }
 
-private struct TemporaryTabSelection {
-    let id = UUID()
-    let window: SwitchableWindow
-    let original: BrowserTab
-    let target: BrowserTab
-    let frontApp: NSRunningApplication?
-    let focusedWindow: AXUIElement?
-}
-
 final class WindowSwitcher {
     private var recentApps: [pid_t] = []
     private var activationObserver: NSObjectProtocol?
@@ -87,11 +79,9 @@ final class WindowSwitcher {
     private var tabTask: Task<Void, Never>?
     private var chromePreviews: [ChromeTabKey: NSImage] = [:]
     private var chromePreviewViews: [ChromeTabKey: NSImageView] = [:]
-    private var temporarySelection: TemporaryTabSelection?
     private var activeChromeTab: (key: ChromeTabKey, tab: BrowserTab)?
     private var activeChromeTask: Task<Void, Never>?
     private var chromeRefreshTimer: Timer?
-    private var chromeTabPendingRestoration: BrowserTab?
     private var showsPreviews = false
 
     init() {
@@ -212,8 +202,6 @@ final class WindowSwitcher {
 
     private func dismiss() {
         previewTask?.cancel()
-        restoreTemporarySelection()
-        chromeTabPendingRestoration = nil
         panel?.orderOut(nil)
         panel = nil
         items.removeAll()
@@ -274,61 +262,33 @@ final class WindowSwitcher {
     }
 
     @MainActor private func populateChromePreview(for item: SwitcherItem) async {
-        if let original = chromeTabPendingRestoration {
-            // A following capture must not mistake the temporary tab for the user's selection.
-            guard original.isSelected else { return }
-            chromeTabPendingRestoration = nil
-        }
-        guard let tab = item.tab, let key = item.chromeTabKey, chromePreviews[key] == nil,
+        guard let tab = item.tab, let key = item.chromeTabKey,
               tab.matchesCurrentTitle, !item.window.app.isTerminated else { return }
-        if tab.isSelected {
+        if let request = item.chromePreviewRequest {
+            let element = item.window.element
+            let job = Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard let image = request.capture() else { return nil }
+                let tabs = BrowserTab.inWindow(element, isCancelled: { Task.isCancelled })
+                guard !Task.isCancelled, tabs.map(\.title) == request.titles,
+                      tabs[request.target].element == tab.element,
+                      tabs[request.selected].isSelected else { return nil }
+                return image
+            }
+            #if compiler(>=5.7)
+            let capture = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
+            #else
+            let capture = await withTaskCancellationHandler(handler: { job.cancel() }, operation: { await job.value })
+            #endif
+            guard !Task.isCancelled, !item.window.app.isTerminated, tab.matchesCurrentTitle else { return }
+            if let capture = capture {
+                let thumbnail = NSImage(cgImage: capture, size: .zero)
+                chromePreviews[key] = thumbnail
+                chromePreviewViews[key]?.image = thumbnail
+                return
+            }
+        }
+        if chromePreviews[key] == nil {
             _ = await captureChromePreview(for: item)
-            return
-        }
-
-        let selectedTabs = items.compactMap { candidate -> BrowserTab? in
-            guard candidate.window.element == item.window.element, let tab = candidate.tab,
-                  tab.isSelected else { return nil }
-            return tab
-        }
-        guard selectedTabs.count == 1, let original = selectedTabs.first else { return }
-        let frontApp = NSWorkspace.shared.frontmostApplication
-        let selection = TemporaryTabSelection(window: item.window, original: original, target: tab,
-                                              frontApp: frontApp, focusedWindow: frontApp.flatMap(focusedWindow))
-        temporarySelection = selection
-        defer {
-            if temporarySelection?.id == selection.id { restoreTemporarySelection() }
-        }
-        tab.select()
-        // Accessibility selection can change before Chrome has painted the page.
-        do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
-        guard !Task.isCancelled else { return }
-        _ = await captureChromePreview(for: item)
-    }
-
-    private func restoreTemporarySelection() {
-        guard let selection = temporarySelection else { return }
-        temporarySelection = nil
-        guard !selection.window.app.isTerminated else { return }
-        let restoreTab = selection.target.isSelected || selection.original.isSelected || !items.contains {
-            $0.window.element == selection.window.element && $0.tab?.isSelected == true
-        }
-        if restoreTab {
-            selection.original.select(force: true)
-            if !selection.original.isSelected { chromeTabPendingRestoration = selection.original }
-        }
-        guard let frontApp = selection.frontApp, !frontApp.isTerminated,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == selection.window.app.processIdentifier,
-              focusedWindow(of: selection.window.app) == selection.window.element
-        else { return }
-        let sameApp = frontApp.processIdentifier == selection.window.app.processIdentifier
-        if sameApp {
-            guard let focused = selection.focusedWindow, focused != selection.window.element else { return }
-        }
-        if let focused = selection.focusedWindow {
-            activate(SwitchableWindow(app: frontApp, element: focused, title: nil, includePreview: false))
-        } else {
-            frontApp.activate(options: [.activateIgnoringOtherApps])
         }
     }
 
@@ -397,8 +357,26 @@ final class WindowSwitcher {
         guard !Task.isCancelled, previewSession == session else { return }
         let window = items[windowIndex].window
         let isChrome = window.app.bundleIdentifier == BrowserTabMode.chromeBundleIdentifier
+        let frame = window.previewTarget?.frame
+        let sharesChromeBounds = isChrome && items.enumerated().contains { index, item in
+            guard index != windowIndex, item.tab == nil,
+                  item.window.app.bundleIdentifier == BrowserTabMode.chromeBundleIdentifier,
+                  let frame = frame, let other = item.window.previewTarget?.frame else { return false }
+            // Both bounds could be within the companion's matching tolerance.
+            return abs(frame.minX - other.minX) <= 4 && abs(frame.minY - other.minY) <= 4 &&
+                abs(frame.width - other.width) <= 4 && abs(frame.height - other.height) <= 4
+        }
+        let titles = tabs.map(\.title)
         let tabItems = tabs.enumerated().map { index, tab in
-            SwitcherItem(window: window, tab: tab, previewIndex: !isChrome && index == activeTab ? windowIndex : nil)
+            var item = SwitcherItem(window: window, tab: tab,
+                                    previewIndex: !isChrome && index == activeTab ? windowIndex : nil)
+            if isChrome, !sharesChromeBounds, let selected = activeTab, index != selected, let frame = frame {
+                item.chromePreviewRequest = ChromePreviewRequest(
+                    x: frame.minX, y: frame.minY, width: frame.width, height: frame.height,
+                    titles: titles, selected: selected, target: index
+                )
+            }
+            return item
         }
         if isChrome { pruneChromeTabs(in: window, keeping: tabs) }
         items.append(contentsOf: tabItems)
@@ -409,7 +387,6 @@ final class WindowSwitcher {
         guard previewPage != page else { return }
         previewPage = page
         previewTask?.cancel()
-        restoreTemporarySelection()
         var pending = Set<Int>()
         let indices = ([selected] + page.filter { $0 != selected }).compactMap { index -> Int? in
             guard let source = items[index].previewIndex, thumbnails[source] == nil,
@@ -418,7 +395,7 @@ final class WindowSwitcher {
         }
         let chromeItems = ([selected] + page.filter { $0 != selected }).map { items[$0] }.filter {
             guard let key = $0.chromeTabKey else { return false }
-            return $0.window.previewTarget != nil && chromePreviews[key] == nil
+            return $0.window.previewTarget != nil && ($0.chromePreviewRequest != nil || chromePreviews[key] == nil)
         }
         guard !indices.isEmpty || !chromeItems.isEmpty else { return }
         let targets = Dictionary(uniqueKeysWithValues: items.enumerated().compactMap { index, item -> (Int, PreviewTarget)? in
