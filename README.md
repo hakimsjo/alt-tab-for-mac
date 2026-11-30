@@ -2,15 +2,27 @@
 
 Alt Tab for Mac is a native macOS menu bar utility for switching between open windows and, optionally, browser tabs. It runs by the clock and has no Dock icon.
 
-## Install from source
+![Alt Tab for Mac switcher with three demo windows and the calendar selected](docs/switcher-demo.png)
 
-The minimum supported version is macOS 12 Monterey, the last macOS major version compatible with the 2015 MacBook Air. The app targets Intel and Apple silicon, and the packaging script builds for the architecture of the local Swift toolchain. [Apple’s MacBook Air compatibility list](https://support.apple.com/en-us/102869)
+*App-rendered demo using synthetic window titles and thumbnails.*
+
+## Download and install
+
+The universal build supports Intel and Apple silicon Macs running macOS 12 Monterey or later.
+
+1. Download the `Alt-Tab-for-Mac-…-universal.zip` asset from [GitHub Releases](https://github.com/hakimsjo/alt-tab-for-mac/releases). To check the download, save the matching `.sha256` file next to the ZIP and run `shasum -a 256 -c Alt-Tab-for-Mac-*-universal.zip.sha256` from that folder.
+2. Double-click the ZIP in Finder, drag **Alt Tab for Mac.app** into **Applications**, and open it there.
+3. Use the menu bar icon to [grant Accessibility access and optionally enable window previews](#grant-access).
+
+Version 0.1.0 is ad hoc signed and has no Apple notarization. If macOS blocks the first launch because it cannot verify the developer, confirm that you trust the download and that its checksum matches. Then go to **System Settings → Privacy & Security** (on Monterey, **System Preferences → Security & Privacy → General**), click **Open Anyway**, and confirm. Managed Macs may disable this exception. [Apple’s Gatekeeper instructions](https://support.apple.com/en-us/102445)
+
+## Build from source
 
 1. Install Xcode or the Xcode Command Line Tools with Swift 5.5 or newer.
 2. From the repository root, run `bash scripts/package-app.sh`.
 3. Move `dist/Alt Tab for Mac.app` to **Applications** and open it.
 
-The packaging script signs both app bundles ad hoc for local use by default. Set `CODE_SIGN_IDENTITY` to use an installed signing identity. A local build is intended for the Mac where it was built.
+The default build targets the local Swift toolchain’s architecture. Run `bash scripts/package-app.sh --universal-zip` with an Xcode toolchain that targets both architectures to create a universal ZIP and SHA-256 file in `dist/`. The script signs both app bundles ad hoc by default. Set `CODE_SIGN_IDENTITY` to use an installed signing identity.
 
 The [app icon source](scripts/generate-app-icon.swift) draws the overlapping windows from the menu bar symbol. Run `swift scripts/generate-app-icon.swift` to regenerate the bundled icon and its [PNG preview](packaging/AppIcon-preview.png).
 
