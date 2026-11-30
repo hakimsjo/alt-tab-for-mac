@@ -28,7 +28,24 @@ Each eligible window gets its own card with an app icon, title, and content thum
 
 In **Preferences… → Switcher items**, choose **Windows only** (the default), **Windows plus tabs from Google Chrome**, or **Windows plus tabs from all supported browsers**. The last option looks for tabs in Google Chrome, Safari, Microsoft Edge, Brave, and Firefox. Tabs appear after windows as the switcher discovers them, with the tab title and browser name. Selecting a tab raises its browser window and selects that tab.
 
-Chrome tab cards reuse their last captured thumbnail. When a visible card needs its first thumbnail, the switcher can briefly select that tab to capture its window, then restore the original tab and focus. The cache refreshes when Chrome, a Chrome window, or one of its tabs becomes active. A background tab's preview can be stale until the tab becomes active again. Cards use the browser icon while a thumbnail is unavailable.
+Chrome tab cards reuse their last thumbnail in memory. Alt Tab captures the selected Chrome tab through macOS window capture. Background tab cards use a cached thumbnail or the Chrome icon while no image is available. Preview capture never selects a tab or raises Chrome. Selecting a card still opens its tab.
+
+### Optional Chrome background previews
+
+The companion extension asks Chrome to take a still screenshot of a matching tab via the [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-captureScreenshot). It can refresh tabs on the current switcher page while another app stays in front. macOS window capture sees Chrome’s window and can only show the tab already selected in that window.
+
+1. Package the app with `bash scripts/package-app.sh` and place the resulting app bundle at a stable path.
+2. In Google Chrome 120 or later, open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the repository’s `chrome-companion` directory. Load it in one regular Chrome profile.
+3. Copy the extension ID shown by Chrome. From the repository, run `bash scripts/register-chrome-preview-host.sh "/absolute/path/Alt Tab for Mac.app" <extension-id>` using that ID and the absolute path to the packaged app. Reload the extension using its reload button.
+4. In Alt Tab for Mac, enable window previews with macOS Screen Recording permission and choose a **Switcher items** mode that includes Chrome. Browse to the Chrome cards in the switcher.
+
+Chrome warns that the extension can read tab metadata and use the debugger. Chrome may show a debugging banner during capture, and an existing debugger attachment can prevent capture. The extension requests only still screenshots, from matching regular HTTP(S) tabs. The native messaging host sends them through a local socket in your user-private temporary directory. Thumbnails stay in memory and the companion sends no data to an external service.
+
+Chrome may skip restricted, discarded, slow, or otherwise unavailable tabs. Hidden and minimized Chrome windows, mismatched tab lists or window bounds, and ambiguous tab titles can also prevent a match. Those cards show the last available image or the Chrome icon. The switcher never cycles through tabs as a fallback.
+
+To remove the integration, remove the extension in Chrome and delete `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.alt_tab_for_mac.chrome_previews.json`. If you move the packaged app, rerun the registration command with the new path.
+
+### Browser tab switching
 
 For other supported browsers, the selected tab shares its window's thumbnail when Accessibility identifies it and window capture is available. Their background tab cards show the tab title and browser icon.
 

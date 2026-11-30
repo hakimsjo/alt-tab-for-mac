@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Alt Tab for Mac Chrome Previews",
+  "description": "Supply local Chrome tab thumbnails to Alt Tab for Mac.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "incognito": "not_allowed",
+  "permissions": ["alarms", "debugger", "nativeMessaging", "tabs"],
+  "background": { "service_worker": "background.js" }
+}

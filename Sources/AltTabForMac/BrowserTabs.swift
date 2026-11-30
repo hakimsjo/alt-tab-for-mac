@@ -60,8 +60,8 @@ struct BrowserTab {
 
     var matchesCurrentTitle: Bool { title == Self.title(of: element) }
 
-    func select(force: Bool = false) {
-        if !force, isSelected { return }
+    func select() {
+        if isSelected { return }
         if canPress, AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { return }
         if let name = selectionAttribute {
             AXUIElementSetAttributeValue(element, name as CFString, kCFBooleanTrue)
