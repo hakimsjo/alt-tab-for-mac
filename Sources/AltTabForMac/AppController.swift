@@ -28,6 +28,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
+        switcher.dismiss()
         monitor.stop()
     }
 
@@ -58,6 +59,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         if trusted, monitor.tap == nil {
             monitor.start()
         } else if !trusted, monitor.tap != nil {
+            switcher.dismiss()
             monitor.stop()
         }
         permissionItem?.isHidden = trusted && monitor.tap != nil
